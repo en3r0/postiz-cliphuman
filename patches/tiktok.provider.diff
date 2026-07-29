@@ -1,0 +1,47 @@
+--- modified/tiktok.provider.js.orig	2026-07-29 11:44:04.292642048 -0400
++++ modified/tiktok.provider.js	2026-07-29 11:43:55.237406493 -0400
+@@ -20,8 +20,6 @@
+             'user.info.basic',
+             'video.publish',
+             'video.upload',
+-            'user.info.profile',
+-            'user.info.stats',
+         ];
+         this.maxConcurrentJob = 300;
+         this.dto = tiktok_dto_1.TikTokDto;
+@@ -197,7 +195,7 @@
+             method: 'POST',
+             body: new URLSearchParams(value).toString(),
+         })).json();
+-        const { data: { user: { avatar_url, display_name, open_id, username }, }, } = await (await fetch('https://open.tiktokapis.com/v2/user/info/?fields=open_id,avatar_url,display_name,union_id,username', {
++        const { data: { user: { avatar_url, display_name, open_id, username }, }, } = await (await fetch('https://open.tiktokapis.com/v2/user/info/?fields=open_id,avatar_url,display_name,union_id', {
+             method: 'GET',
+             headers: {
+                 Authorization: `Bearer ${access_token}`,
+@@ -210,7 +208,7 @@
+             id: open_id.replace(/-/g, ''),
+             name: display_name,
+             picture: avatar_url || '',
+-            username: username,
++            username: display_name,
+         };
+     }
+     async generateAuthUrl() {
+@@ -247,7 +245,7 @@
+             body: new URLSearchParams(value).toString(),
+         })).json();
+         this.checkScopes(this.scopes, scope);
+-        const { data: { user: { avatar_url, display_name, open_id, username }, }, } = await (await fetch('https://open.tiktokapis.com/v2/user/info/?fields=open_id,avatar_url,display_name,union_id,username', {
++        const { data: { user: { avatar_url, display_name, open_id, username }, }, } = await (await fetch('https://open.tiktokapis.com/v2/user/info/?fields=open_id,avatar_url,display_name,union_id', {
+             method: 'GET',
+             headers: {
+                 Authorization: `Bearer ${access_token}`,
+@@ -260,7 +258,7 @@
+             refreshToken: refresh_token,
+             expiresIn: (0, dayjs_1.default)().add(23, 'hours').unix() - (0, dayjs_1.default)().unix(),
+             picture: avatar_url,
+-            username: username,
++            username: display_name,
+         };
+     }
+     async maxVideoLength(accessToken) {

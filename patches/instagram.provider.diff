@@ -1,0 +1,11 @@
+--- modified/instagram.provider.js.orig	2026-07-29 11:44:06.081688592 -0400
++++ modified/instagram.provider.js	2026-07-29 11:43:56.133429799 -0400
+@@ -22,8 +22,6 @@
+             'pages_read_engagement',
+             'business_management',
+             'instagram_content_publish',
+-            'instagram_manage_comments',
+-            'instagram_manage_insights',
+         ];
+         this.maxConcurrentJob = 400;
+         this.editor = 'normal';

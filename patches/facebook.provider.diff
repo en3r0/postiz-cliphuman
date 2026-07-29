@@ -1,0 +1,12 @@
+--- modified/facebook.provider.js.orig	2026-07-29 11:44:05.484673060 -0400
++++ modified/facebook.provider.js	2026-07-29 11:43:55.835422047 -0400
+@@ -19,9 +19,7 @@
+             'pages_show_list',
+             'business_management',
+             'pages_manage_posts',
+-            'pages_manage_engagement',
+             'pages_read_engagement',
+-            'read_insights',
+         ];
+         this.maxConcurrentJob = 100;
+         this.editor = 'normal';
