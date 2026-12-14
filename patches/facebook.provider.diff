@@ -1,6 +1,6 @@
---- modified/facebook.provider.js.orig	2026-07-29 11:44:05.484673060 -0400
-+++ modified/facebook.provider.js	2026-07-29 11:43:55.835422047 -0400
-@@ -19,9 +19,7 @@
+--- a/facebook.provider.js
++++ b/facebook.provider.js
+@@ -46,9 +46,7 @@
              'pages_show_list',
              'business_management',
              'pages_manage_posts',
@@ -8,5 +8,5 @@
              'pages_read_engagement',
 -            'read_insights',
          ];
-         this.maxConcurrentJob = 100;
-         this.editor = 'normal';
+         this.optionalScopes = ['pages_manage_metadata', 'pages_messaging'];
+         this.maxConcurrentJob = 500;

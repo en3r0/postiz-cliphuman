@@ -1,0 +1,11 @@
+--- a/youtube.provider.js
++++ b/youtube.provider.js
+@@ -50,8 +50,6 @@
+             'https://www.googleapis.com/auth/youtube.force-ssl',
+             'https://www.googleapis.com/auth/youtube.readonly',
+             'https://www.googleapis.com/auth/youtube.upload',
+-            'https://www.googleapis.com/auth/youtubepartner',
+-            'https://www.googleapis.com/auth/yt-analytics.readonly',
+         ];
+         this.editor = 'normal';
+     }

@@ -1,16 +1,21 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.LinkedinProvider = void 0;
+exports.LinkedinProvider = exports.LINKEDIN_API_VERSION = void 0;
 const tslib_1 = require("tslib");
 const make_is_1 = require("../../services/make.is");
+const make_secure_id_1 = require("../../services/make.secure.id");
 const sharp_1 = tslib_1.__importDefault(require("sharp"));
 const mime_types_1 = require("mime-types");
-const read_or_fetch_1 = require("../../../../helpers/src/utils/read.or.fetch");
 const has_extension_1 = require("../../../../helpers/src/utils/has.extension");
+const timer_1 = require("../../../../helpers/src/utils/timer");
 const social_abstract_1 = require("../social.abstract");
 const post_plug_1 = require("../../../../helpers/src/decorators/post.plug");
+const linkedin_dto_1 = require("../../dtos/posts/providers-settings/linkedin.dto");
 const image_to_pdf_1 = tslib_1.__importDefault(require("image-to-pdf"));
 const rules_description_decorator_1 = require("../../chat/rules.description.decorator");
+const tool_decorator_1 = require("../tool.decorator");
+const dashboard_function_decorator_1 = require("../dashboard.function.decorator");
+exports.LINKEDIN_API_VERSION = '202611';
 let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAbstract {
     constructor() {
         super(...arguments);
@@ -23,12 +28,30 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             'profile',
             'w_member_social',
         ];
-        this.maxConcurrentJob = 2;
+        this.maxConcurrentJob = 8;
         this.refreshWait = true;
+        this.refreshRepeat = true;
         this.editor = 'normal';
+        this.dto = linkedin_dto_1.LinkedinDto;
     }
     maxLength() {
         return 3000;
+    }
+    async checkValidity(posts, vals) {
+        const [firstPost, ...restPosts] = posts ?? [];
+        if (this.assetBoolean(vals?.post_as_images_carousel) &&
+            ((firstPost?.length ?? 0) < 2 ||
+                firstPost?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1))) {
+            return 'Carousel can only be created with 2 or more images and no videos.';
+        }
+        if ((firstPost?.length ?? 0) > 1 &&
+            firstPost?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1)) {
+            return 'Can have maximum 1 media when selecting a video.';
+        }
+        if (restPosts?.some((p) => (p?.length ?? 0) > 0)) {
+            return 'Comments can only contain text.';
+        }
+        return true;
     }
     handleErrors(body) {
         if (body.indexOf('Unable to obtain activity') > -1) {
@@ -37,7 +60,7 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
                 value: 'Unable to obtain activity',
             };
         }
-        if (body.indexOf('resource is forbidden') > -1) {
+        if (body.indexOf('resource is forbidden') > -1 || body.indexOf('Service Unavailable') > -1) {
             return {
                 type: 'retry',
                 value: 'Resource is forbidden',
@@ -79,8 +102,8 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
         };
     }
     async generateAuthUrl() {
-        const state = (0, make_is_1.makeId)(6);
-        const codeVerifier = (0, make_is_1.makeId)(30);
+        const state = (0, make_secure_id_1.makeSecureId)(6);
+        const codeVerifier = (0, make_secure_id_1.makeSecureId)(30);
         const url = `https://www.linkedin.com/oauth/v2/authorization?response_type=code&client_id=${process.env.LINKEDIN_CLIENT_ID}&prompt=none&redirect_uri=${encodeURIComponent(`${process.env.FRONTEND_URL}/integrations/social/linkedin`)}&state=${state}&scope=${encodeURIComponent(this.scopes.join(' '))}`;
         return {
             url,
@@ -134,7 +157,7 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             headers: {
                 'Content-Type': 'application/json',
                 'X-Restli-Protocol-Version': '2.0.0',
-                'LinkedIn-Version': '202601',
+                'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
                 Authorization: `Bearer ${token}`,
             },
         })).json();
@@ -148,6 +171,9 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
     async uploadPicture(fileName, accessToken, personId, picture, type = 'personal') {
         const isVideo = (0, has_extension_1.hasExtension)(fileName, 'mp4');
         const isPdf = (0, has_extension_1.hasExtension)(fileName, 'pdf');
+        const fileSizeBytes = Buffer.isBuffer(picture)
+            ? picture.length
+            : await this.mediaSize(picture.path, this.identifier);
         let endpoint;
         if (isVideo) {
             endpoint = 'videos';
@@ -163,7 +189,7 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             headers: {
                 'Content-Type': 'application/json',
                 'X-Restli-Protocol-Version': '2.0.0',
-                'LinkedIn-Version': '202601',
+                'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
                 Authorization: `Bearer ${accessToken}`,
             },
             body: JSON.stringify({
@@ -173,7 +199,7 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
                         : `urn:li:organization:${personId}`,
                     ...(isVideo
                         ? {
-                            fileSizeBytes: picture.length,
+                            fileSizeBytes,
                             uploadCaptions: false,
                             uploadThumbnail: false,
                         }
@@ -184,25 +210,39 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
         const sendUrlRequest = uploadInstructions?.[0]?.uploadUrl || uploadUrl;
         const finalOutput = video || image || document;
         const etags = [];
-        for (let i = 0; i < picture.length; i += 1024 * 1024 * 2) {
-            const upload = await this.fetch(sendUrlRequest, {
+        if (isVideo) {
+            const chunkSize = 1024 * 1024 * 2;
+            for (let i = 0; i < fileSizeBytes; i += chunkSize) {
+                const body = Buffer.isBuffer(picture)
+                    ? picture.slice(i, i + chunkSize)
+                    : await this.mediaChunk(picture.path, i, Math.min(i + chunkSize, fileSizeBytes) - 1, this.identifier);
+                const upload = await this.fetch(sendUrlRequest, {
+                    method: 'PUT',
+                    headers: {
+                        'X-Restli-Protocol-Version': '2.0.0',
+                        'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
+                        Authorization: `Bearer ${accessToken}`,
+                        'Content-Type': 'application/octet-stream',
+                    },
+                    body,
+                }, 'linkedin', 0, true);
+                etags.push(upload.headers.get('etag'));
+            }
+        }
+        else {
+            await this.fetch(sendUrlRequest, {
                 method: 'PUT',
                 headers: {
                     'X-Restli-Protocol-Version': '2.0.0',
-                    'LinkedIn-Version': '202601',
+                    'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
                     Authorization: `Bearer ${accessToken}`,
-                    ...(isVideo
-                        ? { 'Content-Type': 'application/octet-stream' }
-                        : isPdf
-                            ? { 'Content-Type': 'application/pdf' }
-                            : {}),
+                    ...(isPdf ? { 'Content-Type': 'application/pdf' } : {}),
                 },
-                body: picture.slice(i, i + 1024 * 1024 * 2),
+                body: picture,
             }, 'linkedin', 0, true);
-            etags.push(upload.headers.get('etag'));
         }
         if (isVideo) {
-            const a = await this.fetch('https://api.linkedin.com/rest/videos?action=finalizeUpload', {
+            await this.fetch('https://api.linkedin.com/rest/videos?action=finalizeUpload', {
                 method: 'POST',
                 body: JSON.stringify({
                     finalizeUploadRequest: {
@@ -213,13 +253,39 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
                 }),
                 headers: {
                     'X-Restli-Protocol-Version': '2.0.0',
-                    'LinkedIn-Version': '202601',
+                    'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${accessToken}`,
                 },
             });
         }
-        return finalOutput;
+        if (isVideo) {
+            return {
+                id: finalOutput,
+                poll: { urn: finalOutput, endpoint: 'videos' },
+            };
+        }
+        if (type === 'company') {
+            return {
+                id: finalOutput,
+                poll: {
+                    urn: finalOutput,
+                    endpoint: (isPdf ? 'documents' : 'images'),
+                },
+            };
+        }
+        return { id: finalOutput, grace: true };
+    }
+    async mediaProcessingStatus(accessToken, urn, endpoint) {
+        return await (await this.fetch(`https://api.linkedin.com/rest/${endpoint}/${encodeURIComponent(urn)}`, {
+            method: 'GET',
+            headers: {
+                'X-Restli-Protocol-Version': '2.0.0',
+                'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${accessToken}`,
+            },
+        })).json();
     }
     fixText(text) {
         const pattern = /@\[.+?]\(urn:li:organization.+?\)/g;
@@ -258,7 +324,7 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             return postDetails;
         }
         const images = await Promise.all(firstPost.media.map(async (media) => {
-            const raw = await (0, read_or_fetch_1.readOrFetch)(media.path);
+            const raw = await this.readOrFetch(media.path);
             const image = (0, sharp_1.default)(raw, { animated: false }).toFormat('jpeg');
             const { width, height } = await image.metadata();
             const buffer = await image.toBuffer();
@@ -292,41 +358,54 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
         });
     }
     async processMediaForPosts(postDetails, accessToken, personId, type) {
-        const mediaUploads = await Promise.all(postDetails.flatMap((post) => post.media?.map(async (media) => {
-            let mediaBuffer;
-            if (media &&
-                typeof media === 'object' &&
-                'buffer' in media &&
-                Buffer.isBuffer(media.buffer)) {
-                mediaBuffer = media.buffer;
+        const mediaUploads = {};
+        const poll = [];
+        let graceChecks = 0;
+        for (const post of postDetails) {
+            for (const media of post.media || []) {
+                let mediaBuffer;
+                if (media &&
+                    typeof media === 'object' &&
+                    'buffer' in media &&
+                    Buffer.isBuffer(media.buffer)) {
+                    mediaBuffer = media.buffer;
+                }
+                else if ((0, has_extension_1.hasExtension)(media.path, 'mp4')) {
+                    mediaBuffer = { path: media.path };
+                }
+                else {
+                    mediaBuffer = await this.prepareMediaBuffer(media.path);
+                }
+                const uploaded = await this.uploadPicture(media.path, accessToken, personId, mediaBuffer, type);
+                if (!uploaded?.id) {
+                    continue;
+                }
+                mediaUploads[post.id] = mediaUploads[post.id] || [];
+                mediaUploads[post.id].push(uploaded.id);
+                if (uploaded.poll) {
+                    poll.push(uploaded.poll);
+                }
+                if (uploaded.grace) {
+                    graceChecks = 1;
+                }
             }
-            else {
-                mediaBuffer = await this.prepareMediaBuffer(media.path);
-            }
-            const uploadedMediaId = await this.uploadPicture(media.path, accessToken, personId, mediaBuffer, type);
-            return {
-                id: uploadedMediaId,
-                postId: post.id,
-            };
-        }) || []));
-        return mediaUploads.reduce((acc, upload) => {
-            if (!upload?.id)
-                return acc;
-            acc[upload.postId] = acc[upload.postId] || [];
-            acc[upload.postId].push(upload.id);
-            return acc;
-        }, {});
+        }
+        return { mediaUploads, poll, graceChecks };
     }
     async prepareMediaBuffer(mediaUrl) {
-        const isVideo = (0, has_extension_1.hasExtension)(mediaUrl, 'mp4');
         const isGif = (0, mime_types_1.lookup)(mediaUrl) === 'image/gif';
-        if (isVideo || isGif) {
-            return Buffer.from(await (0, read_or_fetch_1.readOrFetch)(mediaUrl));
+        if (isGif) {
+            return Buffer.from(await this.readOrFetch(mediaUrl));
         }
-        return await (0, sharp_1.default)(await (0, read_or_fetch_1.readOrFetch)(mediaUrl), { animated: false })
-            .toFormat('jpeg')
-            .resize({ width: 1000 })
-            .toBuffer();
+        const mime = (0, mime_types_1.lookup)(mediaUrl);
+        const keepFormat = mime === 'image/png' || mime === 'image/jpeg';
+        const pipeline = (0, sharp_1.default)(await this.readOrFetch(mediaUrl), { animated: false }).resize({
+            width: 6000,
+            height: 6000,
+            fit: 'inside',
+            withoutEnlargement: true,
+        });
+        return await (keepFormat ? pipeline : pipeline.toFormat('jpeg')).toBuffer();
     }
     buildPostContent(isPdf, mediaIds, pdfTitle) {
         if (mediaIds.length === 0) {
@@ -366,15 +445,12 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             isReshareDisabledByAuthor: false,
         };
     }
-    async createMainPost(id, accessToken, firstPost, mediaIds, type, isPdf) {
-        const pdfTitle = isPdf
-            ? firstPost.settings?.carousel_name || 'slides'
-            : undefined;
-        const postPayload = this.createLinkedInPostPayload(id, type, firstPost.message, mediaIds, isPdf, pdfTitle);
+    async createMainPost(authorId, accessToken, message, mediaIds, type, isPdf, pdfTitle) {
+        const postPayload = this.createLinkedInPostPayload(authorId, type, message, mediaIds, isPdf, pdfTitle);
         const response = await this.fetch(`https://api.linkedin.com/rest/posts`, {
             method: 'POST',
             headers: {
-                'LinkedIn-Version': '202601',
+                'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
                 'X-Restli-Protocol-Version': '2.0.0',
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${accessToken}`,
@@ -382,15 +458,17 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             body: JSON.stringify(postPayload),
         });
         if (response.status !== 201 && response.status !== 200) {
-            throw new Error('Error posting to LinkedIn');
+            throw new social_abstract_1.BadBody(this.identifier, '{}', JSON.stringify(postPayload), 'Error posting to LinkedIn');
         }
         return response.headers.get('x-restli-id');
     }
     async createCommentPost(id, accessToken, post, parentPostId, type) {
         const actor = type === 'personal' ? `urn:li:person:${id}` : `urn:li:organization:${id}`;
-        const response = await this.fetch(`https://api.linkedin.com/v2/socialActions/${encodeURIComponent(parentPostId)}/comments`, {
+        const response = await this.fetch(`https://api.linkedin.com/rest/socialActions/${encodeURIComponent(parentPostId)}/comments`, {
             method: 'POST',
             headers: {
+                'LinkedIn-Version': '202306',
+                'X-Restli-Protocol-Version': '2.0.0',
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${accessToken}`,
             },
@@ -398,7 +476,7 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
                 actor,
                 object: parentPostId,
                 message: {
-                    text: this.fixText(post.message),
+                    text: post.message,
                 },
             }),
         });
@@ -416,17 +494,138 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             releaseURL: `${baseUrl}${postId}`,
         };
     }
-    async post(id, accessToken, postDetails, integration, type = 'personal') {
+    async postPending(id, accessToken, postDetails, integration, type = 'personal') {
         let processedPostDetails = postDetails;
         const [firstPost] = postDetails;
-        if (firstPost.settings?.post_as_images_carousel) {
+        const isPdf = this.assetBoolean(firstPost.settings?.post_as_images_carousel);
+        if (isPdf) {
             processedPostDetails = await this.convertImagesToPdfCarousel(postDetails, firstPost);
         }
         const [processedFirstPost] = processedPostDetails;
-        const uploadedMedia = await this.processMediaForPosts([processedFirstPost], accessToken, id, type);
-        const mainPostMediaIds = (uploadedMedia[processedFirstPost.id] || []).filter(Boolean);
-        const mainPostId = await this.createMainPost(id, accessToken, processedFirstPost, mainPostMediaIds, type, !!firstPost.settings?.post_as_images_carousel);
-        return [this.createPostResponse(mainPostId, processedFirstPost.id, true)];
+        const { mediaUploads, poll, graceChecks } = await this.processMediaForPosts([processedFirstPost], accessToken, id, type);
+        return [
+            {
+                id: processedFirstPost.id,
+                releaseURL: '',
+                postId: '',
+                status: 'pending',
+                pendingData: {
+                    authorId: id,
+                    postType: type,
+                    message: processedFirstPost.message,
+                    isPdf,
+                    ...(isPdf
+                        ? { pdfTitle: firstPost.settings?.carousel_name || 'slides' }
+                        : {}),
+                    mediaIds: (mediaUploads[processedFirstPost.id] || []).filter(Boolean),
+                    poll,
+                    graceChecks,
+                },
+            },
+        ];
+    }
+    async checkPostStatus(accessToken, pendingData, integration) {
+        if (pendingData.attempting && pendingData.confirmed) {
+            throw new social_abstract_1.BadBody(this.identifier, '{}', '{}', 'LinkedIn may have already published this post, please check your account before posting again to avoid duplicates');
+        }
+        const stillProcessing = [];
+        for (const media of pendingData.poll || []) {
+            let status;
+            try {
+                status = await this.mediaProcessingStatus(accessToken, media.urn, media.endpoint);
+                if (!status.status) {
+                    throw new Error('LinkedIn answered without a media status');
+                }
+            }
+            catch (err) {
+                if (err instanceof social_abstract_1.RefreshToken) {
+                    throw err;
+                }
+                if ((pendingData.statusStalls || 0) >= 10) {
+                    throw new social_abstract_1.BadBody(this.identifier, '{}', '{}', 'LinkedIn kept failing the media status check, nothing was published, please try again');
+                }
+                return {
+                    status: 'pending',
+                    pendingData: {
+                        ...pendingData,
+                        statusStalls: (pendingData.statusStalls || 0) + 1,
+                    },
+                };
+            }
+            if (status.status === 'PROCESSING_FAILED') {
+                const label = media.endpoint === 'videos'
+                    ? 'video'
+                    : media.endpoint === 'documents'
+                        ? 'document'
+                        : 'image';
+                throw new social_abstract_1.BadBody(this.identifier, JSON.stringify(status), '{}', `LinkedIn ${label} processing failed${status.processingFailureReason
+                    ? `: ${status.processingFailureReason}`
+                    : ''}`);
+            }
+            if (status.status !== 'AVAILABLE') {
+                stillProcessing.push(media);
+            }
+        }
+        if (stillProcessing.length) {
+            return {
+                status: 'pending',
+                pendingData: { ...pendingData, poll: stillProcessing, statusStalls: 0 },
+            };
+        }
+        if (pendingData.graceChecks > 0) {
+            return {
+                status: 'pending',
+                pendingData: {
+                    ...pendingData,
+                    poll: [],
+                    graceChecks: pendingData.graceChecks - 1,
+                },
+            };
+        }
+        if (pendingData.attempting && !pendingData.confirmed) {
+            return {
+                status: 'ready',
+                pendingData: { ...pendingData, poll: [], confirmed: true },
+            };
+        }
+        return { status: 'ready', pendingData: { ...pendingData, poll: [] } };
+    }
+    async finalizePost(accessToken, pendingData, integration) {
+        if (!pendingData.attempting || !pendingData.confirmed) {
+            return {
+                status: 'pending',
+                pendingData: { ...pendingData, attempting: true, confirmed: false },
+            };
+        }
+        const mainPostId = await this.createMainPost(pendingData.authorId, accessToken, pendingData.message, (pendingData.mediaIds || []).filter(Boolean), pendingData.postType, pendingData.isPdf, pendingData.pdfTitle);
+        return {
+            status: 'completed',
+            postId: mainPostId,
+            releaseURL: `https://www.linkedin.com/feed/update/${mainPostId}`,
+        };
+    }
+    async post(id, accessToken, postDetails, integration, type = 'personal') {
+        const [response] = await this.postPending(id, accessToken, postDetails, integration, type);
+        let pendingData = response.pendingData;
+        const started = Date.now();
+        while (true) {
+            if (Date.now() - started > 8 * 60 * 1000) {
+                throw new social_abstract_1.BadBody(this.identifier, '{}', '{}', 'LinkedIn took too long to process the media, please try again');
+            }
+            const check = await this.checkPostStatus(accessToken, pendingData, integration);
+            if (check.status === 'pending') {
+                pendingData = check.pendingData;
+                await (0, timer_1.timer)(20000);
+                continue;
+            }
+            const result = check.status === 'ready'
+                ? await this.finalizePost(accessToken, check.pendingData, integration)
+                : check;
+            if (result.status === 'completed') {
+                return [this.createPostResponse(result.postId, response.id, true)];
+            }
+            pendingData = result.pendingData;
+        }
     }
     async comment(id, postId, lastCommentId, accessToken, postDetails, integration, type = 'personal') {
         const [commentPost] = postDetails;
@@ -467,17 +666,17 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
             headers: {
                 'X-Restli-Protocol-Version': '2.0.0',
                 'Content-Type': 'application/json',
-                'LinkedIn-Version': '202601',
+                'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
                 Authorization: `Bearer ${integration.token}`,
             },
         });
     }
     async mention(token, data) {
-        const { elements } = await (await fetch(`https://api.linkedin.com/v2/organizations?q=vanityName&vanityName=${encodeURIComponent(data.query)}&projection=(elements*(id,localizedName,logoV2(original~:playableStreams)))`, {
+        const { elements } = await (await this.fetch(`https://api.linkedin.com/v2/organizations?q=vanityName&vanityName=${encodeURIComponent(data.query)}&projection=(elements*(id,localizedName,logoV2(original~:playableStreams)))`, {
             headers: {
                 'X-Restli-Protocol-Version': '2.0.0',
                 'Content-Type': 'application/json',
-                'LinkedIn-Version': '202601',
+                'LinkedIn-Version': exports.LINKEDIN_API_VERSION,
                 Authorization: `Bearer ${token}`,
             },
         })).json();
@@ -493,6 +692,12 @@ let LinkedinProvider = class LinkedinProvider extends social_abstract_1.SocialAb
     }
 };
 exports.LinkedinProvider = LinkedinProvider;
+tslib_1.__decorate([
+    (0, dashboard_function_decorator_1.DashboardFunction)(),
+    tslib_1.__metadata("design:type", Function),
+    tslib_1.__metadata("design:paramtypes", [String, Object]),
+    tslib_1.__metadata("design:returntype", Promise)
+], LinkedinProvider.prototype, "company", null);
 tslib_1.__decorate([
     (0, post_plug_1.PostPlug)({
         identifier: 'linkedin-add-comment',
@@ -524,6 +729,17 @@ tslib_1.__decorate([
     tslib_1.__metadata("design:paramtypes", [Object, Object, String, Object, Object]),
     tslib_1.__metadata("design:returntype", Promise)
 ], LinkedinProvider.prototype, "repostPostUsers", null);
+tslib_1.__decorate([
+    (0, tool_decorator_1.Tool)({
+        description: 'Find a company page to tag by its exact vanity name (the part after linkedin.com/company/). Tag it in the post content with <span data-mention-id="{id}" data-mention-label="{label}">@{label}</span>',
+        dataSchema: [
+            { key: 'query', type: 'string', description: 'Company page vanity name' },
+        ],
+    }),
+    tslib_1.__metadata("design:type", Function),
+    tslib_1.__metadata("design:paramtypes", [String, Object]),
+    tslib_1.__metadata("design:returntype", Promise)
+], LinkedinProvider.prototype, "mention", null);
 exports.LinkedinProvider = LinkedinProvider = tslib_1.__decorate([
     (0, rules_description_decorator_1.Rules)('LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment')
 ], LinkedinProvider);

@@ -1,6 +1,6 @@
---- modified/linkedin.provider.js.orig	2026-07-29 11:44:04.883657424 -0400
-+++ modified/linkedin.provider.js	2026-07-29 11:43:55.533414192 -0400
-@@ -22,10 +22,6 @@
+--- a/linkedin.provider.js
++++ b/linkedin.provider.js
+@@ -27,10 +27,6 @@
              'openid',
              'profile',
              'w_member_social',
@@ -9,9 +9,9 @@
 -            'w_organization_social',
 -            'r_organization_social',
          ];
-         this.maxConcurrentJob = 2;
+         this.maxConcurrentJob = 8;
          this.refreshWait = true;
-@@ -79,7 +75,7 @@
+@@ -102,7 +98,7 @@
              expiresIn: expires_in,
              name,
              picture: picture || '',
@@ -20,7 +20,7 @@
          };
      }
      async generateAuthUrl() {
-@@ -124,7 +120,7 @@
+@@ -147,7 +143,7 @@
              expiresIn,
              name,
              picture,

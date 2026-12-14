@@ -1,14 +1,19 @@
 "use strict";
+var TiktokProvider_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TiktokProvider = void 0;
 const tslib_1 = require("tslib");
 const dayjs_1 = tslib_1.__importDefault(require("dayjs"));
+const make_secure_id_1 = require("../../services/make.secure.id");
 const social_abstract_1 = require("../social.abstract");
 const tiktok_dto_1 = require("../../dtos/posts/providers-settings/tiktok.dto");
 const timer_1 = require("../../../../helpers/src/utils/timer");
+const temporal_heartbeat_1 = require("../../temporal/temporal.heartbeat");
 const has_extension_1 = require("../../../../helpers/src/utils/has.extension");
+const fs_1 = require("fs");
+const ssrf_safe_dispatcher_1 = require("../../dtos/webhooks/ssrf.safe.dispatcher");
 const rules_description_decorator_1 = require("../../chat/rules.description.decorator");
-let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstract {
+let TiktokProvider = TiktokProvider_1 = class TiktokProvider extends social_abstract_1.SocialAbstract {
     constructor() {
         super(...arguments);
         this.identifier = 'tiktok';
@@ -21,12 +26,34 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             'video.publish',
             'video.upload',
         ];
-        this.maxConcurrentJob = 300;
+        this.maxConcurrentJob = 10000;
         this.dto = tiktok_dto_1.TikTokDto;
         this.editor = 'normal';
     }
     maxLength() {
         return 2000;
+    }
+    async checkValidity(items) {
+        const [firstItems] = items ?? [];
+        if ((firstItems?.length ?? 0) === 0) {
+            return 'No video / images selected';
+        }
+        if ((firstItems?.length ?? 0) > 1 &&
+            firstItems?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1)) {
+            return 'Only pictures are supported when selecting multiple items';
+        }
+        else if (firstItems?.length !== 1 &&
+            (firstItems?.[0]?.path?.indexOf?.('mp4') ?? -1) > -1) {
+            return 'You need one media';
+        }
+        if (firstItems?.every((p) => (p?.path?.indexOf?.('mp4') ?? -1) === -1)) {
+            const dimensions = await Promise.all(firstItems?.map((p) => this.getImageDimensions(p?.path)) ?? []);
+            const tooBig = dimensions.findIndex((p) => Math.min(p?.width ?? 0, p?.height ?? 0) > 1080);
+            if (tooBig > -1) {
+                return `Image ${tooBig + 1} is ${dimensions[tooBig]?.width}x${dimensions[tooBig]?.height}, TikTok allows a maximum of 1080px on the shorter side`;
+            }
+        }
+        return true;
     }
     handleErrors(body) {
         if (body.indexOf('access_token_invalid') > -1) {
@@ -127,8 +154,8 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
         }
         if (body.indexOf('reached_active_user_cap') > -1) {
             return {
-                type: 'bad-body',
-                value: 'Daily active user quota reached, please try again later',
+                type: 'disconnect',
+                value: 'TikTok daily user limit reached, please re-connect your account',
             };
         }
         if (body.indexOf('unaudited_client_can_only_post_to_private_accounts') > -1) {
@@ -170,7 +197,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
         if (body.indexOf('picture_size_check_failed') > -1) {
             return {
                 type: 'bad-body',
-                value: 'Video must be at least 720p, Picture must no exceed 1080p',
+                value: 'Media size not supported by TikTok: images up to 1080px on the shorter side, videos at least 360px on both sides',
             };
         }
         if (body.indexOf('TikTok API error') > -1) {
@@ -188,7 +215,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             grant_type: 'refresh_token',
             refresh_token: refreshToken,
         };
-        const { access_token, refresh_token, ...all } = await (await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+        const { access_token, refresh_token, expires_in } = await (await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
             headers: {
                 'Content-Type': 'application/x-www-form-urlencoded',
             },
@@ -203,7 +230,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
         })).json();
         return {
             refreshToken: refresh_token,
-            expiresIn: (0, dayjs_1.default)().add(23, 'hours').unix() - (0, dayjs_1.default)().unix(),
+            expiresIn: Math.min(Number(expires_in) || 7200, 7200),
             accessToken: access_token,
             id: open_id.replace(/-/g, ''),
             name: display_name,
@@ -212,7 +239,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
         };
     }
     async generateAuthUrl() {
-        const state = Math.random().toString(36).substring(2);
+        const state = (0, make_secure_id_1.makeSecureId)(16);
         return {
             url: 'https://www.tiktok.com/v2/auth/authorize/' +
                 `?client_key=${process.env.TIKTOK_CLIENT_ID}` +
@@ -237,7 +264,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                 ? 'https://redirectmeto.com/'
                 : ''}${process?.env?.FRONTEND_URL}/integrations/social/tiktok`,
         };
-        const { access_token, refresh_token, scope } = await (await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+        const { access_token, refresh_token, scope, expires_in } = await (await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
             headers: {
                 'Content-Type': 'application/x-www-form-urlencoded',
             },
@@ -256,7 +283,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             name: display_name,
             accessToken: access_token,
             refreshToken: refresh_token,
-            expiresIn: (0, dayjs_1.default)().add(23, 'hours').unix() - (0, dayjs_1.default)().unix(),
+            expiresIn: Math.min(Number(expires_in) || 7200, 7200),
             picture: avatar_url,
             username: display_name,
         };
@@ -273,42 +300,62 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             maxDurationSeconds: max_video_post_duration_sec,
         };
     }
-    async uploadedVideoSuccess(id, publishId, accessToken) {
-        while (true) {
-            const post = await (await this.fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
+    async checkPostStatus(accessToken, pendingData, integration) {
+        let post;
+        let publicPostId;
+        try {
+            const raw = await (await this.fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json; charset=UTF-8',
                     Authorization: `Bearer ${accessToken}`,
                 },
                 body: JSON.stringify({
-                    publish_id: publishId,
+                    publish_id: pendingData.publishId,
                 }),
-            }, '', 0, true)).json();
-            const { status, publicaly_available_post_id } = post.data;
-            if (status === 'SEND_TO_USER_INBOX') {
-                return {
-                    url: 'https://www.tiktok.com/messages?lang=en',
-                    id: 'missing',
-                };
-            }
-            if (status === 'PUBLISH_COMPLETE') {
-                return {
-                    url: !publicaly_available_post_id
-                        ? `https://www.tiktok.com/@${id}`
-                        : `https://www.tiktok.com/@${id}/video/` +
-                            publicaly_available_post_id,
-                    id: !publicaly_available_post_id
-                        ? publishId
-                        : publicaly_available_post_id?.[0],
-                };
-            }
-            if (status === 'FAILED') {
-                const handleError = this.handleErrors(JSON.stringify(post));
-                throw new social_abstract_1.BadBody('titok-error-upload', JSON.stringify(post), Buffer.from(JSON.stringify(post)), handleError?.value || '');
-            }
-            await (0, timer_1.timer)(10000);
+            }, '', 0, true)).text();
+            ({ post, publicPostId } = this.parsePublishStatus(raw));
         }
+        catch (err) {
+            if (err instanceof social_abstract_1.RefreshToken || err instanceof social_abstract_1.Disconnect) {
+                throw err;
+            }
+            return { status: 'pending', pendingData };
+        }
+        const { status } = post?.data || {};
+        if (status === 'SEND_TO_USER_INBOX') {
+            return {
+                status: 'completed',
+                releaseURL: `https://www.tiktok.com/messages?lang=en#${pendingData.publishId}`,
+                postId: 'missing',
+            };
+        }
+        if (status === 'PUBLISH_COMPLETE') {
+            return {
+                status: 'completed',
+                releaseURL: !publicPostId
+                    ? `https://www.tiktok.com/@${integration.profile}`
+                    : this.postUrl(integration, pendingData.publishId, publicPostId),
+                postId: !publicPostId ? pendingData.publishId : publicPostId,
+            };
+        }
+        if (status === 'FAILED') {
+            const handleError = this.handleErrors(JSON.stringify(post));
+            throw new social_abstract_1.BadBody('titok-error-upload', JSON.stringify(post), Buffer.from(JSON.stringify(post)), handleError?.value || '');
+        }
+        return { status: 'pending', pendingData };
+    }
+    postUrl(integration, publishId, postId) {
+        return `https://www.tiktok.com/@${integration.profile}/${publishId.indexOf('p_') === 0 ? 'photo' : 'video'}/${postId}`;
+    }
+    parsePublishStatus(raw) {
+        const [, publicPostId] = raw.match(/"publicaly_available_post_id"\s*:\s*\[\s*"?(\d+)/) || [];
+        return { post: JSON.parse(raw), publicPostId };
+    }
+    contentPostingMethod(firstPost) {
+        return firstPost?.settings?.content_posting_method === 'UPLOAD'
+            ? 'UPLOAD'
+            : 'DIRECT_POST';
     }
     postingMethod(method, isPhoto) {
         switch (method) {
@@ -321,7 +368,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
     }
     buildTikokPostInfoBody(firstPost) {
         const isPhoto = !(0, has_extension_1.hasExtension)(firstPost?.media?.[0]?.path, 'mp4');
-        const method = firstPost?.settings?.content_posting_method;
+        const method = this.contentPostingMethod(firstPost);
         if (method === 'DIRECT_POST') {
             return {
                 post_info: {
@@ -335,19 +382,28 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                     privacy_level: firstPost.settings.privacy_level || 'PUBLIC_TO_EVERYONE',
                     ...(isPhoto
                         ? {}
-                        : { disable_duet: !firstPost.settings.duet || false }),
-                    disable_comment: !firstPost.settings.comment || false,
+                        : { disable_duet: !this.assetBoolean(firstPost.settings.duet) }),
+                    disable_comment: !this.assetBoolean(firstPost.settings.comment),
                     ...(isPhoto
                         ? {}
-                        : { disable_stitch: !firstPost.settings.stitch || false }),
+                        : {
+                            disable_stitch: !this.assetBoolean(firstPost.settings.stitch),
+                        }),
                     ...(isPhoto
                         ? {}
-                        : { is_aigc: firstPost.settings.video_made_with_ai || false }),
-                    brand_content_toggle: firstPost.settings.brand_content_toggle || false,
-                    brand_organic_toggle: firstPost.settings.brand_organic_toggle || false,
+                        : {
+                            is_aigc: this.assetBoolean(firstPost.settings.video_made_with_ai),
+                        }),
+                    brand_content_toggle: this.assetBoolean(firstPost.settings.brand_content_toggle),
+                    brand_organic_toggle: this.assetBoolean(firstPost.settings.brand_organic_toggle),
                     ...(isPhoto
                         ? {
                             auto_add_music: firstPost.settings.autoAddMusic === 'yes',
+                        }
+                        : {}),
+                    ...(!isPhoto && firstPost?.media?.[0]?.thumbnailTimestamp != null
+                        ? {
+                            video_cover_timestamp_ms: firstPost?.media?.[0]?.thumbnailTimestamp,
                         }
                         : {}),
                 },
@@ -363,11 +419,80 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             },
         };
     }
-    buildTikokSourceInfoBody(firstPost) {
+    tiktokChunkPlan(videoSize) {
+        if (videoSize <= TiktokProvider_1.TIKTOK_MAX_SINGLE_CHUNK) {
+            return { chunkSize: videoSize, totalChunkCount: 1 };
+        }
+        const chunkSize = TiktokProvider_1.TIKTOK_CHUNK_SIZE;
+        return {
+            chunkSize,
+            totalChunkCount: Math.floor(videoSize / chunkSize),
+        };
+    }
+    async tiktokChunkStream(path, start, end) {
+        if (path.indexOf('http') === 0) {
+            const controller = new AbortController();
+            const response = await fetch(path, {
+                headers: {
+                    Range: `bytes=${start}-${end}`,
+                    'accept-encoding': 'identity',
+                },
+                dispatcher: (0, ssrf_safe_dispatcher_1.getSsrfSafeDispatcher)(),
+                signal: controller.signal,
+            });
+            if (response.status !== 206) {
+                await response.body?.cancel().catch(() => { });
+                throw new social_abstract_1.BadBody('tiktok-error-upload', (0, social_abstract_1.rangeReadFailure)(response), '{}', 'The media storage did not return the requested byte range, please try again');
+            }
+            return { body: response.body, release: () => controller.abort() };
+        }
+        const stream = (0, fs_1.createReadStream)(this.localMediaPath(path, 'tiktok-error-upload'), { start, end });
+        return { body: stream, release: () => stream.destroy() };
+    }
+    async uploadTikTokVideoBytes(uploadUrl, path, videoSize, contentType) {
+        const { chunkSize, totalChunkCount } = this.tiktokChunkPlan(videoSize);
+        for (let i = 0; i < totalChunkCount; i++) {
+            const start = i * chunkSize;
+            const end = i === totalChunkCount - 1 ? videoSize - 1 : start + chunkSize - 1;
+            await this.uploadTikTokChunk(uploadUrl, path, start, end, videoSize, contentType);
+        }
+    }
+    async uploadTikTokChunk(uploadUrl, path, start, end, videoSize, contentType, totalRetries = 0) {
+        const { body, release } = await this.tiktokChunkStream(path, start, end);
+        (0, temporal_heartbeat_1.setHeartbeatDetails)(`tiktok: upload chunk ${start}-${end}`);
+        const upload = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: {
+                'Content-Type': contentType,
+                'Content-Length': String(end - start + 1),
+                'Content-Range': `bytes ${start}-${end}/${videoSize}`,
+            },
+            body,
+            duplex: 'half',
+        }).catch((err) => {
+            release();
+            throw err;
+        });
+        if (upload.status === 200 ||
+            upload.status === 201 ||
+            upload.status === 206) {
+            return;
+        }
+        release();
+        const text = await upload.text().catch(() => '{}');
+        if ((upload.status >= 500 || upload.status === 429) &&
+            totalRetries <= 2) {
+            await (0, timer_1.timer)(5000);
+            return this.uploadTikTokChunk(uploadUrl, path, start, end, videoSize, contentType, totalRetries + 1);
+        }
+        const handleError = this.handleErrors(text);
+        throw new social_abstract_1.BadBody('tiktok-error-upload', text, Buffer.from(text), handleError?.value || 'Failed to upload the video to TikTok');
+    }
+    buildTikokSourceInfoBody(firstPost, videoSize) {
         const isPhoto = !(0, has_extension_1.hasExtension)(firstPost?.media?.[0]?.path, 'mp4');
         if (isPhoto) {
             return {
-                post_mode: firstPost?.settings?.content_posting_method === 'DIRECT_POST'
+                post_mode: this.contentPostingMethod(firstPost) === 'DIRECT_POST'
                     ? 'DIRECT_POST'
                     : 'MEDIA_UPLOAD',
                 media_type: 'PHOTO',
@@ -378,26 +503,24 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                 },
             };
         }
+        const { chunkSize, totalChunkCount } = this.tiktokChunkPlan(videoSize || 0);
         return {
             source_info: {
-                source: 'PULL_FROM_URL',
-                video_url: firstPost?.media?.[0]?.path,
-                ...(firstPost?.media?.[0]?.thumbnailTimestamp
-                    ? {
-                        video_cover_timestamp_ms: firstPost?.media?.[0]?.thumbnailTimestamp,
-                    }
-                    : {}),
+                source: 'FILE_UPLOAD',
+                video_size: videoSize,
+                chunk_size: chunkSize,
+                total_chunk_count: totalChunkCount,
             },
         };
     }
-    async post(id, accessToken, postDetails, integration) {
+    async postPending(id, accessToken, postDetails, integration) {
         const [firstPost] = postDetails;
         const isPhoto = !(0, has_extension_1.hasExtension)(firstPost?.media?.[0]?.path, 'mp4');
-        console.log({
-            ...this.buildTikokPostInfoBody(firstPost),
-            ...this.buildTikokSourceInfoBody(firstPost),
-        });
-        const { data: { publish_id }, } = await (await this.fetch(`https://open.tiktokapis.com/v2/post/publish${this.postingMethod(firstPost.settings.content_posting_method, !(0, has_extension_1.hasExtension)(firstPost?.media?.[0]?.path, 'mp4'))}`, {
+        const videoPath = firstPost?.media?.[0]?.path;
+        const videoSize = isPhoto
+            ? undefined
+            : await this.mediaSize(videoPath, 'tiktok-error-upload');
+        const { data: { publish_id, upload_url }, } = await (await this.fetch(`https://open.tiktokapis.com/v2/post/publish${this.postingMethod(this.contentPostingMethod(firstPost), isPhoto)}`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json; charset=UTF-8',
@@ -405,23 +528,58 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             },
             body: JSON.stringify({
                 ...this.buildTikokPostInfoBody(firstPost),
-                ...this.buildTikokSourceInfoBody(firstPost),
+                ...this.buildTikokSourceInfoBody(firstPost, videoSize),
             }),
         })).json();
-        const { url, id: videoId } = await this.uploadedVideoSuccess(integration.profile, publish_id, accessToken);
+        if (!isPhoto && upload_url && videoSize) {
+            try {
+                await this.uploadTikTokVideoBytes(upload_url, videoPath, videoSize, 'video/mp4');
+            }
+            catch (err) {
+                if (err instanceof social_abstract_1.BadBody) {
+                    throw err;
+                }
+            }
+        }
         return [
             {
                 id: firstPost.id,
-                releaseURL: url,
-                postId: String(videoId),
-                status: 'success',
+                releaseURL: '',
+                postId: '',
+                status: 'pending',
+                pendingData: { publishId: publish_id },
             },
         ];
+    }
+    async post(id, accessToken, postDetails, integration) {
+        const [response] = await this.postPending(id, accessToken, postDetails, integration);
+        const started = Date.now();
+        for (const _ of Array(27).keys()) {
+            const check = await this.checkPostStatus(accessToken, response.pendingData, integration);
+            if (check.status === 'completed') {
+                return [
+                    {
+                        id: response.id,
+                        releaseURL: check.releaseURL,
+                        postId: String(check.postId),
+                        status: 'success',
+                    },
+                ];
+            }
+            if (Date.now() - started > 8 * 60 * 1000) {
+                break;
+            }
+            await (0, timer_1.timer)(20000);
+        }
+        throw new social_abstract_1.BadBody('titok-error-upload', JSON.stringify({}), Buffer.from(JSON.stringify({})), 'TikTok refused to publish your post');
+    }
+    analyticsDays() {
+        return [7, 30];
     }
     async analytics(id, accessToken, date) {
         const today = (0, dayjs_1.default)().format('YYYY-MM-DD');
         try {
-            const userStatsResponse = await this.fetch('https://open.tiktokapis.com/v2/user/info/?fields=follower_count,following_count,likes_count,video_count', {
+            const userStatsResponse = await fetch('https://open.tiktokapis.com/v2/user/info/?fields=follower_count,following_count,likes_count,video_count', {
                 method: 'GET',
                 headers: {
                     Authorization: `Bearer ${accessToken}`,
@@ -435,6 +593,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                     result.push({
                         label: 'Followers',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(userStats.follower_count), date: today }],
                     });
                 }
@@ -442,6 +601,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                     result.push({
                         label: 'Following',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(userStats.following_count), date: today }],
                     });
                 }
@@ -449,6 +609,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                     result.push({
                         label: 'Total Likes',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(userStats.likes_count), date: today }],
                     });
                 }
@@ -456,11 +617,12 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                     result.push({
                         label: 'Videos',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(userStats.video_count), date: today }],
                     });
                 }
             }
-            const videoListResponse = await this.fetch('https://open.tiktokapis.com/v2/video/list/?fields=id', {
+            const videoListResponse = await fetch('https://open.tiktokapis.com/v2/video/list/?fields=id', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -472,7 +634,7 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             const videos = videoListData?.data?.videos;
             if (videos && videos.length > 0) {
                 const videoIds = videos.map((v) => v.id);
-                const videoQueryResponse = await this.fetch('https://open.tiktokapis.com/v2/video/query/?fields=id,like_count,comment_count,share_count,view_count', {
+                const videoQueryResponse = await fetch('https://open.tiktokapis.com/v2/video/query/?fields=id,like_count,comment_count,share_count,view_count', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -498,21 +660,25 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
                     result.push({
                         label: 'Views',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(totalViews), date: today }],
                     });
                     result.push({
                         label: 'Recent Likes',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(totalLikes), date: today }],
                     });
                     result.push({
                         label: 'Recent Comments',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(totalComments), date: today }],
                     });
                     result.push({
                         label: 'Recent Shares',
                         percentageChange: 0,
+                        aggregation: 'latest',
                         data: [{ total: String(totalShares), date: today }],
                     });
                 }
@@ -549,26 +715,58 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
             return [];
         }
     }
+    async resolveReleaseId(accessToken, releaseId, integration, settings, releaseURL) {
+        const draft = releaseId === 'missing';
+        const publishId = draft ? releaseURL?.split('#')[1] || '' : releaseId;
+        if (publishId.indexOf('_pub_') === -1 &&
+            publishId.indexOf('_inbox_') === -1) {
+            return undefined;
+        }
+        if (!draft &&
+            ['SELF_ONLY', 'MUTUAL_FOLLOW_FRIENDS'].includes(settings?.privacy_level)) {
+            return { unavailable: true };
+        }
+        const raw = await (await this.fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json; charset=UTF-8',
+                Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+                publish_id: publishId,
+            }),
+        })).text();
+        const { post, publicPostId } = this.parsePublishStatus(raw);
+        if (draft && post?.data?.status === 'FAILED') {
+            console.log(`TikTok inbox upload ${publishId} failed later: ${raw}`);
+        }
+        if (!publicPostId) {
+            return draft ? undefined : { pending: true };
+        }
+        return {
+            postId: publicPostId,
+            releaseURL: this.postUrl(integration, publishId, publicPostId),
+        };
+    }
+    async releaseUrl(accessToken, releaseId) {
+        const data = await (await this.fetch('https://open.tiktokapis.com/v2/video/query/?fields=id,share_url', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+                filters: {
+                    video_ids: [releaseId],
+                },
+            }),
+        })).json();
+        return data?.data?.videos?.[0]?.share_url?.split('?')[0];
+    }
     async postAnalytics(integrationId, accessToken, postId, fromDate) {
         const today = (0, dayjs_1.default)().format('YYYY-MM-DD');
-        if (postId.indexOf('v_pub_url') > -1) {
-            const post = await (await this.fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json; charset=UTF-8',
-                    Authorization: `Bearer ${accessToken}`,
-                },
-                body: JSON.stringify({
-                    publish_id: postId,
-                }),
-            }, '', 0, true)).json();
-            if (!post?.data?.publicaly_available_post_id?.[0]) {
-                return [];
-            }
-            postId = post.data.publicaly_available_post_id[0];
-        }
         try {
-            const response = await this.fetch('https://open.tiktokapis.com/v2/video/query/?fields=id,like_count,comment_count,share_count,view_count', {
+            const response = await fetch('https://open.tiktokapis.com/v2/video/query/?fields=id,like_count,comment_count,share_count,view_count', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -623,7 +821,14 @@ let TiktokProvider = class TiktokProvider extends social_abstract_1.SocialAbstra
     }
 };
 exports.TiktokProvider = TiktokProvider;
-exports.TiktokProvider = TiktokProvider = tslib_1.__decorate([
-    (0, rules_description_decorator_1.Rules)('TikTok can have one video or one picture or multiple pictures, it cannot be without an attachment')
+TiktokProvider.TIKTOK_MAX_SINGLE_CHUNK = 64 * 1024 * 1024;
+TiktokProvider.TIKTOK_CHUNK_SIZE = 10 * 1024 * 1024;
+exports.TiktokProvider = TiktokProvider = TiktokProvider_1 = tslib_1.__decorate([
+    (0, rules_description_decorator_1.Rules)([
+        'TikTok can have one video or one picture or multiple pictures, it cannot be without an attachment.',
+        'content_posting_method=DIRECT_POST publishes the post to the account. content_posting_method=UPLOAD does NOT publish: it only sends the media to the user inbox of the TikTok app, where the user must manually complete and publish it within 24 hours or it is discarded. Use DIRECT_POST unless the user explicitly asks to review or edit the post inside the TikTok app first.',
+        'With content_posting_method=UPLOAD, TikTok ignores every setting except the title / post content, and keeps those for photo posts only - a video arrives in the inbox without its caption (the description is empty or just "#Postiz"), so the user has to type the caption in the TikTok app. Never tell the user that video_made_with_ai, privacy_level, duet, stitch, comment, autoAddMusic, brand_content_toggle or brand_organic_toggle will be applied in UPLOAD mode - they are silently discarded. If the user asks for any of those settings, tell them it requires DIRECT_POST.',
+        'video_made_with_ai, duet and stitch apply to video posts only. TikTok has no equivalent field for photo posts, so those settings are discarded when the attachment is a picture.',
+    ].join(' '))
 ], TiktokProvider);
 //# sourceMappingURL=tiktok.provider.js.map

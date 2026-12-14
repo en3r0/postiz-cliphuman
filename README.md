@@ -21,7 +21,8 @@ it server-side: `checkScopes` throws `NotEnoughScopes` unless *every* requested
 scope was granted. Several of those scopes require platform review programs
 ClipHuman does not use (LinkedIn's Community Management API, Meta's insights and
 comments permissions) or were never approved on our developer apps (TikTok
-profile/stats). The result was OAuth consent screens erroring outright, or token
+profile/stats), or would need a restricted-scope security assessment (YouTube's
+`youtubepartner`). The result was OAuth consent screens erroring outright, or token
 exchanges being rejected, even though the *publishing* scopes were fine.
 
 The modification trims each provider's scope list to exactly what ClipHuman
@@ -33,6 +34,7 @@ does: **connect an account, and publish a video post.** Nothing else is changed.
 | `linkedin.provider.js` | `r_basicprofile`, `rw_organization_admin`, `w_organization_social`, `r_organization_social` | `username: vanityName \|\| name` — `vanityName` comes from `/v2/me`, which needs `r_basicprofile` |
 | `facebook.provider.js` | `pages_manage_engagement`, `read_insights` | — |
 | `instagram.provider.js` | `instagram_manage_comments`, `instagram_manage_insights` | — |
+| `youtube.provider.js` | `youtubepartner`, `yt-analytics.readonly` | — |
 
 Resulting scope sets:
 
@@ -40,12 +42,23 @@ Resulting scope sets:
 - **LinkedIn** — `openid`, `profile`, `w_member_social`
 - **Facebook** — `pages_show_list`, `business_management`, `pages_manage_posts`, `pages_read_engagement`
 - **Instagram** — `instagram_basic`, `pages_show_list`, `pages_read_engagement`, `business_management`, `instagram_content_publish`
+- **YouTube** — `userinfo.profile`, `userinfo.email`, `youtube`, `youtube.force-ssl`, `youtube.readonly`, `youtube.upload`
+
+Since Postiz v2.26.4, the Facebook and Instagram providers also declare
+`optionalScopes` for Postiz's comment and DM automations. Upstream asks for
+those only when automations are switched on (`AUTOMATIONS_VERIFY_TOKEN`).
+ClipHuman leaves automations off, so they are never requested, and this
+modification does not touch them.
 
 ### Known trade-offs
 
 - Postiz's built-in **analytics** for these platforms will fail if invoked
   (TikTok follower stats, Facebook `read_insights`, Instagram insights, LinkedIn
-  organisation analytics). ClipHuman never calls them.
+  organisation analytics, YouTube channel and video statistics). ClipHuman never
+  calls them. YouTube's analytics call already catches the error and returns an
+  empty result.
+- YouTube Content ID / content-owner features would need `youtubepartner`;
+  Postiz's provider never uses it and ClipHuman has no such features.
 - LinkedIn **company-page** posting requires the organisation scopes and is
   therefore not available in this build. Personal posting is unaffected.
 - The LinkedIn username becomes the display name rather than the vanity URL
@@ -58,8 +71,8 @@ Resulting scope sets:
 | Path | What it is |
 |---|---|
 | `patches/*.diff` | unified diffs — **the clearest view of every change** |
-| `modified/*.provider.js` | the four provider files exactly as they run in production |
-| `modified/*.provider.js.orig` | the same four files before modification, for byte-for-byte comparison |
+| `modified/*.provider.js` | the five provider files exactly as they run in production |
+| `modified/*.provider.js.orig` | the same five files before modification, for byte-for-byte comparison |
 | `apply.py` | the tool that produces the modification, and the form in which it is maintained |
 | `UPSTREAM.md` | which upstream build this applies to, and how to identify it |
 | `LICENSE` | AGPL-3.0, under which all of the above is offered |
@@ -83,8 +96,10 @@ run against a build it does not recognise. It is idempotent: re-running against
 an already-patched tree does nothing.
 
 Note that Postiz keeps a compiled copy of the providers per app
-(`apps/{backend,orchestrator,commands}/dist/...`). All copies must be patched:
-the orchestrator sends the scheduled posts from its own copy.
+(`apps/backend/dist/...` and `apps/orchestrator/dist/...`; older releases also
+had `apps/commands`). `apply.py` patches every copy it finds: the orchestrator
+sends the scheduled posts from its own copy. In the build ClipHuman runs, the
+copies are byte-for-byte identical, so `modified/` holds one of each file.
 
 ## Honest scope of this offer
 

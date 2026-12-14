@@ -59,6 +59,14 @@ PATCHES = {
         (I + "'instagram_manage_comments',\n", '', 1),
         (I + "'instagram_manage_insights',\n", '', 1),
     ],
+    'youtube.provider.js': [
+        # Trim the two scopes Postiz's stock provider requests but ClipHuman
+        # never calls (no Content Owner relationship; no analytics view).
+        # analytics() already catches errors and returns [] on failure, so
+        # losing yt-analytics.readonly is a silent no-op, not a crash.
+        (I + "'https://www.googleapis.com/auth/youtubepartner',\n", '', 1),
+        (I + "'https://www.googleapis.com/auth/yt-analytics.readonly',\n", '', 1),
+    ],
 }
 
 

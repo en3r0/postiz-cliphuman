@@ -2,36 +2,36 @@
 
 **Upstream:** https://github.com/gitroomhq/postiz-app (AGPL-3.0)
 
-ClipHuman deploys a built Postiz, and the deployed tree is not a git checkout,
-so there is no upstream commit SHA recorded on the server. Rather than guess at
-one, here is everything needed to identify the matching build precisely.
-
-## Fingerprint of the deployed tree
+## Exact build
 
 | | |
 |---|---|
-| Source tree installed | **2026-06-01** (mtime of every top-level file) |
-| Modification applied | **2026-07-17** (see the `.bak.20260717164240` originals) |
-| Monorepo `package.json` version | `1.0.0` (upstream does not bump this) |
-| `next` | `16.2.6` |
-| `react` | `19.2.4` |
-| `@nestjs/core` | `^11.1.21` |
-| `pnpm` | `10.6.1` (pinned by upstream's `packageManager`) |
+| Upstream release | **`v2.26.4`** |
+| Upstream commit | **`2174aebd2a17663f7617c6e84d481e81a67130d0`** (2026-12-11) |
+| Tracked source files changed | none: the build is a clean `git clone --depth 1 --branch v2.26.4` |
+| Built with | Node `22.24.0`, `pnpm` `10.6.1` (upstream's `packageManager`), `pnpm install --frozen-lockfile && pnpm run build` |
+| Deployed by ClipHuman | **2026-12-14** |
+| Modification applied | **2026-12-14** (`apply.py` in this repository) |
 
-That dependency set brackets the upstream commit tightly: check out
-`gitroomhq/postiz-app` at a commit from around 2026-06-01 whose root
-`package.json` matches the versions above.
+So the complete corresponding source of what ClipHuman runs is:
 
-## The reliable check
+1. upstream `gitroomhq/postiz-app` at commit `2174aebd2a17663f7617c6e84d481e81a67130d0`,
+2. built as above,
+3. with `apply.py` from this repository run against the build output.
 
-Do not rely on dates. `apply.py` is the authoritative test: it refuses to touch
-a tree whose provider files do not contain the exact strings it expects. If
-`apply.py` runs cleanly against your checkout's build output, that build is
-compatible with the modification published here.
+The `modified/*.provider.js.orig` files are the build output of step 2, copied
+from the running server before the modification. The `modified/*.provider.js`
+files are the result of step 3. Either can be compared byte-for-byte against
+your own build.
 
-The `modified/*.provider.js.orig` files are the **actual unmodified files from
-the deployed tree**, so you can also identify the build by comparing them
-directly against your own build output.
+## Earlier builds
+
+Before 2026-12-14 ClipHuman ran upstream `v2.26.0` (from 2026-11-16),
+`v2.25.3` (from 2026-10-26), and before that a build installed on 2026-06-01.
+All of them had the same TikTok, LinkedIn, Facebook and
+Instagram changes. The YouTube change has been in production since 2026-09-20,
+but this repository wasn't updated for it until 2026-12-14. See the git history
+of this repository.
 
 ## After an upstream upgrade
 
@@ -43,4 +43,4 @@ Postiz is upgraded:
 3. This repository is updated to match what is actually running.
 
 If this repository ever lags behind what ClipHuman is serving, that is a bug in
-our process — please open an issue and it will be corrected.
+our process: please open an issue and it will be corrected.
